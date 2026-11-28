@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import json
 import os
 import queue
 import threading
 from dataclasses import dataclass
+from http.client import HTTPException
+from importlib.metadata import version
 from pathlib import Path
 from typing import Any
+from urllib.request import Request, urlopen
+
+from packaging.version import Version
 
 from .commands import Command
 
@@ -39,6 +45,27 @@ class CodexWorker:
 
     def start(self) -> None:
         self._worker.start()
+        threading.Thread(target=self._check_sdk_update, daemon=True).start()
+
+    def _check_sdk_update(self) -> None:
+        try:
+            installed = Version(version("openai-codex"))
+            request = Request(
+                "https://pypi.org/simple/openai-codex/",
+                headers={"Accept": "application/vnd.pypi.simple.v1+json"},
+            )
+            with urlopen(request, timeout=3) as response:
+                versions = json.load(response)["versions"]
+            newer = (Version(candidate) for candidate in versions)
+            latest = max(
+                (candidate for candidate in newer if not candidate.is_prerelease),
+                default=installed,
+            )
+        except (OSError, HTTPException, ValueError, KeyError, TypeError):
+            return
+
+        if latest > installed and not self._closed.is_set():
+            self.events.put(Event("info", f"Codex SDK update: {installed} -> {latest}"))
 
     def ask(self, prompt: str) -> bool:
         if self.busy:
